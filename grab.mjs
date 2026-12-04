@@ -43,7 +43,7 @@ async function grab(url) {
 }
 
 (async () => {
-  const main = await grab(FORMUM);
+  const main = await grab(FORUM);
   const spec = await grab(FORUM2);
   console.log(`抓取结果: 交流 ${main.length} 字节, 专区 ${spec.length} 字节`);
   if (!main && !spec) { console.error("两个板块都抓失败，本轮跳过"); process.exit(0); }
