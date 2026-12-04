@@ -2,42 +2,41 @@
  * 卡农论坛抓取端 —— 运行在 GitHub Actions（微软 Azure 出口 IP，未被论坛 WAF 拉黑）
  * 只负责抓两个板块的列表页 HTML，POST 给 Cloudflare Worker 的 /ingest 接口。
  * 过滤、AI 判定、推送逻辑全部留在 Worker 里，规则不变。
+ *
+ * 注意：Node 24 的 fetch 在 GitHub Actions 上默认走 IPv6 会失败，
+ * 故抓取改用 curl（IPv4 优先，沙箱已验证 Cookie 握手流程可用）。
  */
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readFileSync } from "node:fs";
+const exec = promisify(execFile);
+
 const WORKER_URL = process.env.WORKER_URL || "https://kanong.865468821.workers.dev/ingest";
 const INGEST_TOKEN = process.env.INGEST_TOKEN || "";
 const FORUM = "https://www.51kanong.com/yh-169-1.htm"; // 羊毛交流
 const FORUM2 = "https://www.51kanong.com/yh-282-1.htm"; // 羊毛专区
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-function headers(cookie) {
-  const h = {
-    "User-Agent": UA,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "zh-CN,zh;q=0.9",
-  };
-  if (cookie) { h["Cookie"] = cookie; h["Referer"] = FORUM; }
-  return h;
-}
-
-/** 带 Cookie 握手抓取：首次请求拿 Set-Cookie，若正文过小则带 Cookie 重取 */
+/** 用 curl 带 Cookie 握手抓取：第一次拿 Set-Cookie，正文过小则带 Cookie 重取 */
 async function grab(url) {
-  let cookie = "";
   try {
-    const r1 = await fetch(url, { headers: headers(null), redirect: "follow", signal: AbortSignal.timeout(20000) });
-    const parts = [];
-    if (typeof r1.headers.getSetCookie === "function") parts.push(...r1.headers.getSetCookie());
-    if (!parts.length) {
-      const raw = r1.headers.get("set-cookie") || "";
-      if (raw) parts.push(...raw.split(/,\s*(?=[A-Za-z0-9_-]+=)/));
-    }
-    cookie = parts.map((s) => s.split(";")[0].trim()).join("; ");
-    let text = await r1.text();
+    // 第一次请求：拿 Cookie 和正文
+    await exec("curl", ["-4", "-s", "-m", "20", "-A", UA, "-D", "/tmp/h.txt", "-o", "/tmp/b1.html", url]);
+    let text = "";
+    try { text = readFileSync("/tmp/b1.html", "utf8"); } catch (_) {}
     if (text.length >= 3000) return text;
-    const r2 = await fetch(url, { headers: headers(cookie), redirect: "follow", signal: AbortSignal.timeout(20000) });
-    text = await r2.text();
+    // 正文过小（跳转页），提取 Cookie 后重取
+    let cookie = "";
+    try {
+      const h = readFileSync("/tmp/h.txt", "utf8");
+      cookie = h.split(/\r?\n/).filter((l) => /^set-cookie:/i.test(l))
+        .map((l) => l.replace(/^set-cookie:\s*/i, "").split(";")[0].trim()).join("; ");
+    } catch (_) {}
+    await exec("curl", ["-4", "-s", "-m", "20", "-A", UA, "-H", "Cookie: " + cookie, "-H", "Referer: " + FORUM, "-o", "/tmp/b2.html", url]);
+    try { text = readFileSync("/tmp/b2.html", "utf8"); } catch (_) {}
     return text;
   } catch (e) {
-    console.error(`抓取失败 ${url}:`, String(e && e.message || e));
+    console.error(`抓取失败 ${url}:`, String(e && e.message || e).slice(0, 200));
     return "";
   }
 }
@@ -47,18 +46,21 @@ async function grab(url) {
   const spec = await grab(FORUM2);
   console.log(`抓取结果: 交流 ${main.length} 字节, 专区 ${spec.length} 字节`);
   if (!main && !spec) { console.error("两个板块都抓失败，本轮跳过"); process.exit(0); }
+  // POST 给 Worker 用 curl（同样避开 Node fetch 的 IPv6 问题）
+  const payload = JSON.stringify({ main, spec });
   try {
-    const res = await fetch(WORKER_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Ingest-Token": INGEST_TOKEN },
-      body: JSON.stringify({ main, spec }),
-      signal: AbortSignal.timeout(60000),
-    });
-    const text = await res.text();
-    console.log(`Worker 响应 ${res.status}:`, text.slice(0, 800));
-    if (!res.ok) process.exit(1);
+    const { stdout } = await exec("curl", [
+      "-4", "-s", "-m", "60", "-w", "\n%{http_code}", "-X", "POST",
+      "-H", "Content-Type: application/json", "-H", "X-Ingest-Token: " + INGEST_TOKEN,
+      "--data-binary", "@-", WORKER_URL,
+    ], { input: payload, maxBuffer: 2 * 1024 * 1024 });
+    const idx = stdout.lastIndexOf("\n");
+    const code = stdout.slice(idx + 1).trim();
+    const body = stdout.slice(0, idx);
+    console.log(`Worker 响应 ${code}:`, body.slice(0, 800));
+    if (code !== "200") process.exit(1);
   } catch (e) {
-    console.error("POST 给 Worker 失败:", String(e && e.message || e));
+    console.error("POST 给 Worker 失败:", String(e && e.message || e).slice(0, 300));
     process.exit(1);
   }
 })();
