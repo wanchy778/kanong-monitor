@@ -1,0 +1,25 @@
+name: 卡农监控抓取
+
+on:
+  schedule:
+    # GitHub Actions cron 为 UTC 时间，最短 5 分钟。每 5 分钟抓一次。
+    - cron: '*/5 * * * *'
+  workflow_dispatch: # 允许手动触发测试
+
+# 防止并发运行
+concurrency:
+  group: kanong-grab
+  cancel-in-progress: false
+
+jobs:
+  grab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: 抓取论坛并推送给 Worker
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+        run: |
+          curl -sSL -o grab.mjs "https://raw.githubusercontent.com/wanchy778/kanong-monitor/main/grab.mjs"
+          node grab.mjs
