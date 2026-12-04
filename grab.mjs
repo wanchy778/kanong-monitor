@@ -18,13 +18,28 @@ const FORUM2 = "https://www.51kanong.com/yh-282-1.htm"; // 羊毛专区
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 /** 用 curl 带 Cookie 握手抓取：第一次拿 Set-Cookie，正文过小则带 Cookie 重取 */
+async function curlGet(url, extra) {
+  // 用 -sS 显示错误、-L 跟随跳转、忽略退出码（HTTP 错误也可能带正文）
+  const args = ["-4", "-sS", "-L", "-m", "25", "-A", UA, ...(extra || []), url];
+  let stderr = "";
+  try {
+    const r = await exec("curl", args, { maxBuffer: 4 * 1024 * 1024 });
+    stderr = r.stderr || "";
+  } catch (e) {
+    stderr = (e.stderr || "").toString();
+    // 非 0 退出码仍可能有正文文件，继续尝试读取
+  }
+  return stderr;
+}
+
 async function grab(url) {
   try {
     // 第一次请求：拿 Cookie 和正文
-    await exec("curl", ["-4", "-s", "-m", "20", "-A", UA, "-D", "/tmp/h.txt", "-o", "/tmp/b1.html", url]);
+    let err = await curlGet(url, ["-D", "/tmp/h.txt", "-o", "/tmp/b1.html"]);
     let text = "";
     try { text = readFileSync("/tmp/b1.html", "utf8"); } catch (_) {}
     if (text.length >= 3000) return text;
+    if (err.trim()) console.error(`curl1[${url}]: ${err.trim().slice(0, 200)}`);
     // 正文过小（跳转页），提取 Cookie 后重取
     let cookie = "";
     try {
@@ -32,11 +47,12 @@ async function grab(url) {
       cookie = h.split(/\r?\n/).filter((l) => /^set-cookie:/i.test(l))
         .map((l) => l.replace(/^set-cookie:\s*/i, "").split(";")[0].trim()).join("; ");
     } catch (_) {}
-    await exec("curl", ["-4", "-s", "-m", "20", "-A", UA, "-H", "Cookie: " + cookie, "-H", "Referer: " + FORUM, "-o", "/tmp/b2.html", url]);
+    err = await curlGet(url, ["-H", "Cookie: " + cookie, "-H", "Referer: " + FORUM, "-o", "/tmp/b2.html"]);
     try { text = readFileSync("/tmp/b2.html", "utf8"); } catch (_) {}
+    if (err.trim()) console.error(`curl2[${url}]: ${err.trim().slice(0, 200)}`);
     return text;
   } catch (e) {
-    console.error(`抓取失败 ${url}:`, String(e && e.message || e).slice(0, 200));
+    console.error(`抓取失败 ${url}:`, String(e && e.message || e).slice(0, 300));
     return "";
   }
 }
