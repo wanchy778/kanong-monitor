@@ -6,7 +6,6 @@ on:
     - cron: '*/5 * * * *'
   workflow_dispatch: # 允许手动触发测试
 
-# 防止并发运行
 concurrency:
   group: kanong-grab
   cancel-in-progress: false
@@ -16,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
+      - name: 拉取仓库代码
+        uses: actions/checkout@v4
       - name: 抓取论坛并推送给 Worker
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
           INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
-        run: |
-          curl -sSL -o grab.mjs "https://raw.githubusercontent.com/wanchy778/kanong-monitor/main/grab.mjs"
-          node grab.mjs
+        run: node grab.mjs
